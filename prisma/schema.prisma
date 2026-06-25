@@ -1,0 +1,267 @@
+// prisma/schema.prisma
+// dkotaparis — Database Schema
+// Stack: PostgreSQL (Supabase)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────
+// ENUM DEFINITIONS
+// ─────────────────────────────────────
+
+enum UserRole {
+  OWNER
+  MANAGER
+  CASHIER
+  WAITER
+  KITCHEN
+}
+
+enum TableStatus {
+  EMPTY
+  OCCUPIED
+  BILLING
+}
+
+enum OrderType {
+  MANUAL      // input staf
+  SELF_ORDER  // via QR customer
+}
+
+enum OrderStatus {
+  OPEN
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+enum OrderItemStatus {
+  PENDING
+  COOKING
+  READY
+  SERVED
+  CANCELLED
+}
+
+enum PaymentType {
+  MANUAL
+  SELF_PAY
+}
+
+enum PaymentMethod {
+  CASH
+  QRIS
+  CARD
+  EWALLET
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum StockLogType {
+  IN
+  OUT
+  ADJUSTMENT
+}
+
+// ─────────────────────────────────────
+// USERS
+// ─────────────────────────────────────
+
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  role         UserRole
+  isActive     Boolean  @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  orders       Order[]
+  payments     Payment[]
+  stockLogs    StockLog[]
+
+  @@map("users")
+}
+
+// ─────────────────────────────────────
+// TABLES (Meja)
+// ─────────────────────────────────────
+
+model Table {
+  id        String      @id @default(uuid())
+  number    Int         @unique
+  capacity  Int
+  status    TableStatus @default(EMPTY)
+  floor     String?
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
+
+  // Relations
+  orders    Order[]
+  qrCodes   QrCode[]
+
+  @@map("tables")
+}
+
+model QrCode {
+  id        String   @id @default(uuid())
+  tableId   String   @map("table_id")
+  code      String   @unique @default(uuid())
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  table     Table    @relation(fields: [tableId], references: [id], onDelete: Cascade)
+
+  @@map("qr_codes")
+}
+
+// ─────────────────────────────────────
+// MENU
+// ─────────────────────────────────────
+
+model Category {
+  id        String     @id @default(uuid())
+  name      String
+  sortOrder Int        @default(0) @map("sort_order")
+  isActive  Boolean    @default(true) @map("is_active")
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  // Relations
+  menuItems MenuItem[]
+
+  @@map("categories")
+}
+
+model MenuItem {
+  id           String   @id @default(uuid())
+  categoryId   String   @map("category_id")
+  name         String
+  description  String?
+  price        Decimal  @db.Decimal(10, 2)
+  imageUrl     String?  @map("image_url")
+  isAvailable  Boolean  @default(true) @map("is_available")
+  stockAlert   Int?     @map("stock_alert")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  category     Category    @relation(fields: [categoryId], references: [id])
+  orderItems   OrderItem[]
+
+  @@map("menu_items")
+}
+
+// ─────────────────────────────────────
+// ORDERS & PAYMENTS
+// ─────────────────────────────────────
+
+model Order {
+  id         String      @id @default(uuid())
+  tableId    String      @map("table_id")
+  userId     String?     @map("user_id")   // null = self-order
+  orderType  OrderType   @default(MANUAL) @map("order_type")
+  status     OrderStatus @default(OPEN)
+  notes      String?
+  createdAt  DateTime    @default(now()) @map("created_at")
+  updatedAt  DateTime    @updatedAt @map("updated_at")
+
+  // Relations
+  table      Table       @relation(fields: [tableId], references: [id])
+  user       User?       @relation(fields: [userId], references: [id])
+  orderItems OrderItem[]
+  payment    Payment?
+
+  @@map("orders")
+}
+
+model OrderItem {
+  id           String          @id @default(uuid())
+  orderId      String          @map("order_id")
+  menuItemId   String          @map("menu_item_id")
+  quantity     Int
+  unitPrice    Decimal         @map("unit_price") @db.Decimal(10, 2)
+  notes        String?
+  status       OrderItemStatus @default(PENDING)
+  createdAt    DateTime        @default(now()) @map("created_at")
+  updatedAt    DateTime        @updatedAt @map("updated_at")
+
+  // Relations
+  order        Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem     MenuItem        @relation(fields: [menuItemId], references: [id])
+
+  @@map("order_items")
+}
+
+model Payment {
+  id            String        @id @default(uuid())
+  orderId       String        @unique @map("order_id")
+  userId        String?       @map("user_id")   // null = self-pay
+  paymentType   PaymentType   @map("payment_type")
+  method        PaymentMethod
+  subtotal      Decimal       @db.Decimal(10, 2)
+  tax           Decimal       @db.Decimal(10, 2)
+  serviceCharge Decimal       @map("service_charge") @db.Decimal(10, 2)
+  total         Decimal       @db.Decimal(10, 2)
+  amountPaid    Decimal       @map("amount_paid") @db.Decimal(10, 2)
+  change        Decimal       @db.Decimal(10, 2)
+  status        PaymentStatus @default(PENDING)
+  paidAt        DateTime?     @map("paid_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  // Relations
+  order         Order         @relation(fields: [orderId], references: [id])
+  user          User?         @relation(fields: [userId], references: [id])
+
+  @@map("payments")
+}
+
+// ─────────────────────────────────────
+// STOCK
+// ─────────────────────────────────────
+
+model StockItem {
+  id          String     @id @default(uuid())
+  name        String
+  unit        String     // kg, liter, pcs, dll
+  quantity    Decimal    @db.Decimal(10, 2)
+  minQuantity Decimal    @map("min_quantity") @db.Decimal(10, 2)
+  category    String?    // Protein, Bumbu, dll
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+
+  // Relations
+  stockLogs   StockLog[]
+
+  @@map("stock_items")
+}
+
+model StockLog {
+  id          String       @id @default(uuid())
+  stockItemId String       @map("stock_item_id")
+  userId      String       @map("user_id")
+  type        StockLogType
+  quantity    Decimal      @db.Decimal(10, 2)
+  notes       String?
+  createdAt   DateTime     @default(now()) @map("created_at")
+
+  // Relations
+  stockItem   StockItem    @relation(fields: [stockItemId], references: [id], onDelete: Cascade)
+  user        User         @relation(fields: [userId], references: [id])
+
+  @@map("stock_logs")
+}
